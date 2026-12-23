@@ -7,7 +7,7 @@ Thank you for contributing to Teemiao! Before writing code or documentation, rea
 | Path | Purpose |
 |---|---|
 | `src/main.rs` | CLI entry point, `clap` command router, `env_logger` initialization, and POSIX/BCP-47 locale detection (`LC_ALL`, `LC_MESSAGES`, `LANG`). |
-| `src/build_info/mod.rs` | `teemiao build-info [FILE]` implementation (`BuildInfoCommand`, `BuildInfo`, `BuildInfoError`) using `gix` and `chrono`. |
+| `src/build_info/mod.rs` | `teemiao build-info [FILE]` implementation (`BuildInfoCommand`, `BuildInfo`, `BuildInfoError`) using `gix` and `std::time::SystemTime`. |
 | `src/agents/mod.rs` | `teemiao agents` command definitions, fixed 7-agent catalog (`AgentId`), bounded `ProcessRunner` / `RealProcessRunner` (Unix process groups and Windows Job Objects), and localized list/update output formatting. |
 | `src/agents/discovery.rs` | `PATH` executable resolution, bounded `--version`/`--help` probes (`5s`, `64 KiB`), Cursor/Qoder CLI identity verification, and package-manager ownership detection (`npm`, Homebrew, WinGet, Codex standalone). |
 | `src/agents/update.rs` | Immutable `UpdatePlan` selection, Codex standalone installer verification, updater execution (`256 KiB` capture limit), and post-update re-discovery/version verification. |
@@ -24,7 +24,7 @@ Thank you for contributing to Teemiao! Before writing code or documentation, rea
   ```sh
   rustup component add rustfmt clippy
   ```
-  *(Note: No separate minimum supported Rust version (MSRV) is pinned in `Cargo.toml` beyond `edition = "2024"`.)*
+  *(Note: No separate minimum supported Rust version (MSRV) is pinned in `Cargo.toml`, though `gix 0.91.0` requires Rust `>= 1.95` in addition to `edition = "2024"`.)*
 - **Git:** Required for version control and exercising `teemiao build-info` in disposable test repositories.
 
 ## Development Workflow and Safety Rules

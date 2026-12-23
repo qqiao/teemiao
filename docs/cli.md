@@ -79,7 +79,7 @@ teemiao -v build-info target/build_info.json
 | Field | JSON Type | Rust Type | Value |
 |---|---|---|---|
 | `revision` | `string` | `String` | Shortened Git commit hash of `HEAD` in the current working directory's repository (`head.id().shorten()`). |
-| `build_time` | `number` (integer) | `i64` | Current UTC Unix timestamp in seconds since `1970-01-01T00:00:00Z` (`chrono::Utc::now().timestamp()`). |
+| `build_time` | `number` (integer) | `i64` | Current UTC Unix timestamp in seconds since `1970-01-01T00:00:00Z` (computed via `std::time::SystemTime`). |
 
 No additional fields (such as branch names, tags, compiler versions, or dirty-tree flags) are emitted, and JSON is never written to `stdout`.
 

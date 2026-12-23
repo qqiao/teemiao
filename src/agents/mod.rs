@@ -1147,17 +1147,16 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
 }
 
 fn is_status_interrupted(status: &std::process::ExitStatus) -> bool {
-    if matches!(status.code(), Some(130 | 143)) {
-        return true;
-    }
+    let code_interrupted = matches!(status.code(), Some(130 | 143));
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
-        if matches!(status.signal(), Some(2 | 15)) {
-            return true;
-        }
+        code_interrupted || matches!(status.signal(), Some(2 | 15))
     }
-    false
+    #[cfg(not(unix))]
+    {
+        code_interrupted
+    }
 }
 
 impl AgentsCommand {
@@ -1528,6 +1527,38 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn status_interruption_matches_exit_codes() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        for (code, expected) in [(0u8, false), (1, false), (130, true), (143, true)] {
+            #[cfg(unix)]
+            let status = std::process::ExitStatus::from_raw(i32::from(code) << 8);
+            #[cfg(windows)]
+            let status = std::process::ExitStatus::from_raw(u32::from(code));
+
+            assert_eq!(status.code(), Some(i32::from(code)));
+            assert_eq!(is_status_interrupted(&status), expected, "exit code {code}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_interruption_matches_unix_signals() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for (signal, expected) in [(2, true), (15, true), (9, false)] {
+            let status = std::process::ExitStatus::from_raw(signal);
+
+            assert_eq!(status.signal(), Some(signal));
+            assert_eq!(is_status_interrupted(&status), expected, "signal {signal}");
+        }
+    }
 
     static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
