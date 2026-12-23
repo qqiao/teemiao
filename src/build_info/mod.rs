@@ -19,7 +19,7 @@ use log::{debug, info, trace};
 use rust_i18n::t;
 use serde::Serialize;
 use std::path::{PathBuf, absolute};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Errors that can occur while generating build information.
@@ -167,14 +167,21 @@ impl BuildInfoCommand {
 
 /// Convert to whole Unix seconds, rounding pre-epoch fractions toward negative infinity.
 fn unix_timestamp_secs(now: SystemTime) -> Result<i64, BuildInfoError> {
+    unix_timestamp_secs_from_epoch_delta(
+        now.duration_since(UNIX_EPOCH)
+            .map_err(|error| error.duration()),
+    )
+}
+
+/// An `Ok` duration is after the epoch; an `Err` duration is before it.
+fn unix_timestamp_secs_from_epoch_delta(
+    delta: Result<Duration, Duration>,
+) -> Result<i64, BuildInfoError> {
     // Every u64 duration fits in i128, including the extra second for flooring.
     // Widen before negating so that i64::MIN remains a valid timestamp.
-    let seconds = match now.duration_since(UNIX_EPOCH) {
+    let seconds = match delta {
         Ok(duration) => i128::from(duration.as_secs()),
-        Err(error) => {
-            let duration = error.duration();
-            -i128::from(duration.as_secs()) - i128::from(duration.subsec_nanos() > 0)
-        }
+        Err(duration) => -i128::from(duration.as_secs()) - i128::from(duration.subsec_nanos() > 0),
     };
     i64::try_from(seconds).map_err(|_| BuildInfoError::SystemTimeOutOfRange)
 }
@@ -226,12 +233,86 @@ mod tests {
     #[test]
     fn unix_timestamp_before_epoch_floors_fractional_seconds() {
         assert_eq!(
-            unix_timestamp_secs(UNIX_EPOCH - Duration::from_nanos(1)).unwrap(),
+            unix_timestamp_secs(UNIX_EPOCH - Duration::from_nanos(100)).unwrap(),
             -1
         );
         assert_eq!(
-            unix_timestamp_secs(UNIX_EPOCH - Duration::new(42, 1)).unwrap(),
+            unix_timestamp_secs(UNIX_EPOCH - Duration::new(42, 100)).unwrap(),
             -43
         );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_floors_one_nanosecond_before_epoch() {
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(Err(Duration::from_nanos(1))).unwrap(),
+            -1
+        );
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(Err(Duration::new(42, 1))).unwrap(),
+            -43
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_accepts_i64_max() {
+        for nanoseconds in [0, 999_999_999] {
+            let delta = Ok(Duration::new(i64::MAX.unsigned_abs(), nanoseconds));
+            assert_eq!(
+                unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+                i64::MAX
+            );
+        }
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_i64_max_plus_one() {
+        let delta = Ok(Duration::from_secs(i64::MAX.unsigned_abs() + 1));
+        assert!(matches!(
+            unix_timestamp_secs_from_epoch_delta(delta),
+            Err(BuildInfoError::SystemTimeOutOfRange)
+        ));
+    }
+
+    #[test]
+    fn unix_timestamp_delta_accepts_exact_i64_min() {
+        let delta = Err(Duration::from_secs(i64::MIN.unsigned_abs()));
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+            i64::MIN
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_floors_fractional_seconds_to_i64_min() {
+        let delta = Err(Duration::new(i64::MAX.unsigned_abs(), 1));
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+            i64::MIN
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_values_below_i64_min() {
+        for duration in [
+            Duration::from_secs(i64::MIN.unsigned_abs() + 1),
+            Duration::new(i64::MIN.unsigned_abs(), 1),
+        ] {
+            assert!(matches!(
+                unix_timestamp_secs_from_epoch_delta(Err(duration)),
+                Err(BuildInfoError::SystemTimeOutOfRange)
+            ));
+        }
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_maximum_duration_without_overflow() {
+        let duration = Duration::new(u64::MAX, 999_999_999);
+        for delta in [Ok(duration), Err(duration)] {
+            assert!(matches!(
+                unix_timestamp_secs_from_epoch_delta(delta),
+                Err(BuildInfoError::SystemTimeOutOfRange)
+            ));
+        }
     }
 }
