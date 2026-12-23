@@ -26,15 +26,15 @@ use thiserror::Error;
 pub enum BuildInfoError {
     /// An error occurred while opening the repository.
     #[error("Failed to open repository: {0}")]
-    OpenRepository(#[from] gix::open::Error),
+    OpenRepository(gix::Error),
 
     /// An error occurred while finding the reference.
     #[error("Failed to find reference: {0}")]
-    FindReference(#[from] gix::reference::find::existing::Error),
+    FindReference(gix::Error),
 
     /// An error occurred while shortening the revision.
     #[error("Failed to get short revision: {0}")]
-    ShortenRevision(#[from] gix::id::shorten::Error),
+    ShortenRevision(gix::Error),
 
     /// The HEAD reference does not point to a valid commit ID.
     #[error("Head ID not found")]
@@ -99,7 +99,6 @@ impl BuildInfoCommand {
     /// - The HEAD reference cannot be retrieved
     /// - The output file cannot be created or written to
     /// - JSON serialization fails
-    #[allow(clippy::result_large_err)]
     pub fn run(&self) -> Result<(), BuildInfoError> {
         info!("{}", t!("log.generating_build_info"));
 
@@ -119,11 +118,11 @@ impl BuildInfoCommand {
         debug!("{}", t!("log.output_file", path = out.display()));
 
         trace!("{}", t!("log.opening_repo", path = cwd.display()));
-        let repo = gix::open(&cwd)?;
+        let repo = gix::open(&cwd).map_err(BuildInfoError::OpenRepository)?;
         trace!("{}", t!("log.repo_opened"));
 
         trace!("{}", t!("log.getting_head"));
-        let head = repo.head()?;
+        let head = repo.head().map_err(BuildInfoError::FindReference)?;
         trace!(
             "{}",
             t!("log.head_obtained", id = format!("{:?}", head.id()))
@@ -136,7 +135,8 @@ impl BuildInfoCommand {
         let revision = head
             .id()
             .ok_or(BuildInfoError::HeadIdNotFound)?
-            .shorten()?
+            .shorten()
+            .map_err(BuildInfoError::ShortenRevision)?
             .to_string();
         trace!("{}", t!("log.short_rev_obtained", revision = revision));
 
