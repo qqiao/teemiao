@@ -11,12 +11,11 @@ keywords = ["cli", "build-info", "git", "agents", "developer-tools"]
 categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
-chrono = "0.4.44"
 clap = { version = "4.6.0", features = ["derive"] }
 rust-i18n = "4.2.4"
 clap-verbosity-flag = "3.0.4"
 env_logger = "0.11.10"
-gix = "0.90.0"
+gix = "0.91.0"
 log = "0.4.29"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"

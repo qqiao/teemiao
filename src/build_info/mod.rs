@@ -19,6 +19,7 @@ use log::{debug, info, trace};
 use rust_i18n::t;
 use serde::Serialize;
 use std::path::{PathBuf, absolute};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Errors that can occur while generating build information.
@@ -26,15 +27,15 @@ use thiserror::Error;
 pub enum BuildInfoError {
     /// An error occurred while opening the repository.
     #[error("Failed to open repository: {0}")]
-    OpenRepository(#[from] gix::open::Error),
+    OpenRepository(#[source] gix::Error),
 
     /// An error occurred while finding the reference.
     #[error("Failed to find reference: {0}")]
-    FindReference(#[from] gix::reference::find::existing::Error),
+    FindReference(#[source] gix::Error),
 
     /// An error occurred while shortening the revision.
     #[error("Failed to get short revision: {0}")]
-    ShortenRevision(#[from] gix::id::shorten::Error),
+    ShortenRevision(#[source] gix::Error),
 
     /// The HEAD reference does not point to a valid commit ID.
     #[error("Head ID not found")]
@@ -47,6 +48,10 @@ pub enum BuildInfoError {
     /// An error occurred while serializing the build info.
     #[error("Failed to serialize build info: {0}")]
     Serialize(#[from] serde_json::Error),
+
+    /// The system time cannot be represented as an i64 Unix timestamp.
+    #[error("System time out of range for Unix timestamp")]
+    SystemTimeOutOfRange,
 }
 
 /// Generates structured build metadata in JSON format.
@@ -99,7 +104,7 @@ impl BuildInfoCommand {
     /// - The HEAD reference cannot be retrieved
     /// - The output file cannot be created or written to
     /// - JSON serialization fails
-    #[allow(clippy::result_large_err)]
+    /// - The system time is outside the Unix timestamp range
     pub fn run(&self) -> Result<(), BuildInfoError> {
         info!("{}", t!("log.generating_build_info"));
 
@@ -119,11 +124,11 @@ impl BuildInfoCommand {
         debug!("{}", t!("log.output_file", path = out.display()));
 
         trace!("{}", t!("log.opening_repo", path = cwd.display()));
-        let repo = gix::open(&cwd)?;
+        let repo = gix::open(&cwd).map_err(BuildInfoError::OpenRepository)?;
         trace!("{}", t!("log.repo_opened"));
 
         trace!("{}", t!("log.getting_head"));
-        let head = repo.head()?;
+        let head = repo.head().map_err(BuildInfoError::FindReference)?;
         trace!(
             "{}",
             t!("log.head_obtained", id = format!("{:?}", head.id()))
@@ -136,13 +141,14 @@ impl BuildInfoCommand {
         let revision = head
             .id()
             .ok_or(BuildInfoError::HeadIdNotFound)?
-            .shorten()?
+            .shorten()
+            .map_err(BuildInfoError::ShortenRevision)?
             .to_string();
         trace!("{}", t!("log.short_rev_obtained", revision = revision));
 
         let build_info = BuildInfo {
             revision,
-            build_time: chrono::Utc::now().timestamp(),
+            build_time: unix_timestamp_secs(SystemTime::now())?,
         };
         trace!(
             "{}",
@@ -156,5 +162,157 @@ impl BuildInfoCommand {
         info!("{}", t!("log.build_info_written", path = out.display()));
 
         Ok(())
+    }
+}
+
+/// Convert to whole Unix seconds, rounding pre-epoch fractions toward negative infinity.
+fn unix_timestamp_secs(now: SystemTime) -> Result<i64, BuildInfoError> {
+    unix_timestamp_secs_from_epoch_delta(
+        now.duration_since(UNIX_EPOCH)
+            .map_err(|error| error.duration()),
+    )
+}
+
+/// An `Ok` duration is after the epoch; an `Err` duration is before it.
+fn unix_timestamp_secs_from_epoch_delta(
+    delta: Result<Duration, Duration>,
+) -> Result<i64, BuildInfoError> {
+    // Every u64 duration fits in i128, including the extra second for flooring.
+    // Widen before negating so that i64::MIN remains a valid timestamp.
+    let seconds = match delta {
+        Ok(duration) => i128::from(duration.as_secs()),
+        Err(duration) => -i128::from(duration.as_secs()) - i128::from(duration.subsec_nanos() > 0),
+    };
+    i64::try_from(seconds).map_err(|_| BuildInfoError::SystemTimeOutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn repository_errors_preserve_sources_and_display_prefixes() {
+        let cause = || gix::Error::from_error(std::io::Error::other("repository fixture"));
+        for (error, prefix) in [
+            (
+                BuildInfoError::OpenRepository(cause()),
+                "Failed to open repository: ",
+            ),
+            (
+                BuildInfoError::FindReference(cause()),
+                "Failed to find reference: ",
+            ),
+            (
+                BuildInfoError::ShortenRevision(cause()),
+                "Failed to get short revision: ",
+            ),
+        ] {
+            assert!(std::error::Error::source(&error).is_some(), "{error}");
+            assert_eq!(error.to_string(), format!("{prefix}repository fixture"));
+        }
+    }
+
+    #[test]
+    fn unix_timestamp_at_epoch_is_zero() {
+        assert_eq!(unix_timestamp_secs(UNIX_EPOCH).unwrap(), 0);
+    }
+
+    #[test]
+    fn unix_timestamp_after_epoch_discards_fractional_seconds() {
+        let now = UNIX_EPOCH + Duration::new(42, 999_999_999);
+        assert_eq!(unix_timestamp_secs(now).unwrap(), 42);
+    }
+
+    #[test]
+    fn unix_timestamp_before_epoch_preserves_exact_seconds() {
+        let now = UNIX_EPOCH - Duration::from_secs(42);
+        assert_eq!(unix_timestamp_secs(now).unwrap(), -42);
+    }
+
+    #[test]
+    fn unix_timestamp_before_epoch_floors_fractional_seconds() {
+        assert_eq!(
+            unix_timestamp_secs(UNIX_EPOCH - Duration::from_nanos(100)).unwrap(),
+            -1
+        );
+        assert_eq!(
+            unix_timestamp_secs(UNIX_EPOCH - Duration::new(42, 100)).unwrap(),
+            -43
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_floors_one_nanosecond_before_epoch() {
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(Err(Duration::from_nanos(1))).unwrap(),
+            -1
+        );
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(Err(Duration::new(42, 1))).unwrap(),
+            -43
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_accepts_i64_max() {
+        for nanoseconds in [0, 999_999_999] {
+            let delta = Ok(Duration::new(i64::MAX.unsigned_abs(), nanoseconds));
+            assert_eq!(
+                unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+                i64::MAX
+            );
+        }
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_i64_max_plus_one() {
+        let delta = Ok(Duration::from_secs(i64::MAX.unsigned_abs() + 1));
+        assert!(matches!(
+            unix_timestamp_secs_from_epoch_delta(delta),
+            Err(BuildInfoError::SystemTimeOutOfRange)
+        ));
+    }
+
+    #[test]
+    fn unix_timestamp_delta_accepts_exact_i64_min() {
+        let delta = Err(Duration::from_secs(i64::MIN.unsigned_abs()));
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+            i64::MIN
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_floors_fractional_seconds_to_i64_min() {
+        let delta = Err(Duration::new(i64::MAX.unsigned_abs(), 1));
+        assert_eq!(
+            unix_timestamp_secs_from_epoch_delta(delta).unwrap(),
+            i64::MIN
+        );
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_values_below_i64_min() {
+        for duration in [
+            Duration::from_secs(i64::MIN.unsigned_abs() + 1),
+            Duration::new(i64::MIN.unsigned_abs(), 1),
+        ] {
+            assert!(matches!(
+                unix_timestamp_secs_from_epoch_delta(Err(duration)),
+                Err(BuildInfoError::SystemTimeOutOfRange)
+            ));
+        }
+    }
+
+    #[test]
+    fn unix_timestamp_delta_rejects_maximum_duration_without_overflow() {
+        let duration = Duration::new(u64::MAX, 999_999_999);
+        for delta in [Ok(duration), Err(duration)] {
+            assert!(matches!(
+                unix_timestamp_secs_from_epoch_delta(delta),
+                Err(BuildInfoError::SystemTimeOutOfRange)
+            ));
+        }
     }
 }
