@@ -4,7 +4,7 @@ Source spec: [`spec.md`](spec.md)
 
 **Issue:** QQ-39 (`PR #30` on `qqiao/teemiao`)
 
-**Status:** Pending review by Qian Qiao
+**Status:** In progress (`T002`–`T003` integrated; `T004` dispatched for Windows Clippy fix)
 
 **Overall task branch:** `dependabot/cargo/gix-0.90.0` (baseline `05c5f945f748a92ce707a77477811360ff615c0b`)
 
@@ -16,6 +16,7 @@ All four GitHub Actions checks on `qqiao/teemiao#30` (run `50851029825`) fail fo
 
 1. **Build failure (`ubuntu-latest`, `macos-latest`, `windows-latest`):** `gix 0.90.0` unified per-operation error types into `gix::Error`, breaking `src/build_info/mod.rs:29,33,37` (`gix::open::Error`, `gix::reference::find::existing::Error`, `gix::id::shorten::Error`).
 2. **Audit failure (`cargo audit --deny warnings`):** `Cargo.lock` contains 3 vulnerabilities (`serde_json 1.0.154`), 4 yanked crates (`serde`/`serde_core`/`serde_derive 1.0.229`, `pin-project-lite 0.2.17`), 1 unmaintained crate (`chrono 0.4.45`), and 9 unsound advisories (`heapless 0.8.0` via `gix 0.90.0 -> gix-hash 0.28.1 -> faster-hex 0.10.1`).
+3. **Windows Clippy failure (`build (windows-latest)`, run `51308762756`, job `158502153819`, commit `ea9789a7f20f5c056c2f7a9395545ca49e76ca85`):** Once the `gix` build errors were resolved, `cargo clippy --locked --all-targets -- -D warnings` (Rust `1.100.0`) failed at `src/agents/mod.rs:1150:5` with `clippy::needless_bool` inside `is_status_interrupted` because the `#[cfg(unix)]` signal check compiles out on Windows, leaving `if matches!(status.code(), Some(130 | 143)) { return true; } false`. (`audit`, `build (ubuntu-latest)`, and `build (macos-latest)` all passed.)
 
 Per Reviewer decision in `QQ-39` (`full_clean_fix`, `commit_spec_docs`), this plan upgrades `gix` to `0.91.0`, adapts `BuildInfoError` to `gix::Error`, replaces `chrono` with `std::time::SystemTime`, refreshes affected `Cargo.lock` entries so strict `cargo audit --deny warnings` passes with zero ignores, adds focused `build-info` regression tests, and updates `docs/cli.md` and `CONTRIBUTING.md`.
 
@@ -28,14 +29,16 @@ Per Reviewer decision in `QQ-39` (`full_clean_fix`, `commit_spec_docs`), this pl
    - `T002` owns `Cargo.toml`, `Cargo.lock`, `src/build_info/mod.rs`, and `tests/build_info_cli.rs` (if added).
    - `T003` owns `docs/cli.md` and `CONTRIBUTING.md`.
    Both tasks run in parallel immediately after `T001` approval.
+5. **Zero-suppression platform expression for `is_status_interrupted` (`T004`):** Bind `let code_interrupted = matches!(status.code(), Some(130 | 143));`, then return `code_interrupted || matches!(status.signal(), Some(2 | 15))` under `#[cfg(unix)]` and `code_interrupted` under `#[cfg(not(unix))]`. This satisfies `clippy::needless_bool` under `-D warnings` on both Unix and Windows with zero `#[allow(...)]` suppressions and identical runtime semantics.
 
 ## Dependency graph
 
 ```text
 T001 (Reviewer approval of spec.md, plan.md, tasks.md)
-  ├── T002 (gix 0.91.0, BuildInfoError, SystemTime, Cargo.lock, tests)
-  └── T003 (docs/cli.md and CONTRIBUTING.md updates)
-         └── Leader review, sequential merge into dependabot/cargo/gix-0.90.0, branch cleanup, final verification
+  ├── T002 (gix 0.91.0, BuildInfoError, SystemTime, Cargo.lock, tests) [integrated]
+  └── T003 (docs/cli.md and CONTRIBUTING.md updates) [integrated]
+         └── T004 (Windows clippy::needless_bool fix in src/agents/mod.rs)
+                └── Leader review, merge into dependabot/cargo/gix-0.90.0, push, wait for ALL 4 GitHub Actions checks to pass, report in_review
 ```
 
 ## Task list
@@ -49,13 +52,17 @@ Index of tasks tracked in [`tasks.md`](tasks.md):
 - Explicit approval of the exact commit SHA recorded on `QQ-39`.
 
 ### Phase 2: Parallel implementation (Wave 1)
-- `T002`: Upgrade `gix` to `0.91.0`, adapt `BuildInfoError`, replace `chrono` with `std::time::SystemTime`, refresh `Cargo.lock`, and add `build-info` tests (Owner: Coder, Wave 1)
-- `T003`: Update `docs/cli.md` and `CONTRIBUTING.md` for `std::time::SystemTime` and `gix 0.91.0` MSRV (Owner: Coder, Wave 1)
+- `T002`: Upgrade `gix` to `0.91.0`, adapt `BuildInfoError`, replace `chrono` with `std::time::SystemTime`, refresh `Cargo.lock`, and add `build-info` tests (Owner: Coder `太阳`, integrated at `ea9789a7f20f5c056c2f7a9395545ca49e76ca85`)
+- `T003`: Update `docs/cli.md` and `CONTRIBUTING.md` for `std::time::SystemTime` and `gix 0.91.0` MSRV (Owner: Coder `吗喽`, integrated at `31753e8e233351f4e227a4b3c36e84d69144c9c4`)
+
+### Phase 3: Windows CI follow-up (`T004`)
+- `T004`: Fix `clippy::needless_bool` on Windows in `src/agents/mod.rs` (`is_status_interrupted`) without lint suppressions + unit tests (Owner: Coder `太阳`)
 
 ### Checkpoint: Complete
-- Both tasks reviewed (`code-review-and-quality` + `doubt-driven-development`), merged one at a time into `dependabot/cargo/gix-0.90.0`, coder branches deleted.
-- Full verification passes on the final overall branch tip (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked`, `cargo test --locked`, `cargo audit --deny warnings`, `git diff --check`).
-- Parent issue `QQ-39` moved to `in_review` with PR #30 link and CI status.
+- All tasks (`T002`, `T003`, `T004`) reviewed (`code-review-and-quality` + `doubt-driven-development`), merged one at a time into `dependabot/cargo/gix-0.90.0`, coder branches deleted.
+- Full local verification passes on the final overall branch tip (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked`, `cargo test --locked`, `cargo audit --deny warnings`, `git diff --check`).
+- Final commit pushed to `origin/dependabot/cargo/gix-0.90.0`, and GitHub Actions workflow on that exact SHA **finished with all 4 jobs passing** (`build (ubuntu-latest)`, `build (macos-latest)`, `build (windows-latest)`, `audit`).
+- Parent issue `QQ-39` moved to `in_review` with PR #30 link and passing CI run details.
 
 ## Risks and mitigations
 

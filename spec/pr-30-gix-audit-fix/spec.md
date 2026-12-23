@@ -2,7 +2,7 @@
 
 **Issue:** QQ-39 (`PR #30` on `qqiao/teemiao`)
 
-**Status:** Pending review by Qian Qiao
+**Status:** In progress (approved at `6111f6b`; `T004` added per `QQ-39` comment `01a2a275-00b8-7bdc-86e2-dd6f1c4a4577`)
 
 **Date:** 2026-12-23
 
@@ -38,6 +38,7 @@ Resolve all four failing GitHub Actions checks in `.github/workflows/rust.yml` (
 
 - `Cargo.toml`, `Cargo.lock` — manifest and locked dependency graph
 - `src/build_info/mod.rs` — `BuildInfoError`, `BuildInfoCommand`, `BuildInfo`, and `unix_timestamp_secs`
+- `src/agents/mod.rs` — `is_status_interrupted` Windows Clippy compatibility (`FR-006` only)
 - `tests/` — integration tests (optional `tests/build_info_cli.rs` if CLI-level coverage is added)
 - `docs/cli.md` — `teemiao build-info` JSON schema documentation
 - `CONTRIBUTING.md` — contributor overview (`src/build_info/mod.rs` summary and Rust MSRV note)
@@ -108,6 +109,7 @@ No `unwrap()`, no lossy `as i64` casts, and explicit `.map_err(...)` mapping bec
   - unborn `HEAD` returns `BuildInfoError::HeadIdNotFound` or `BuildInfoError::FindReference`
   - missing parent directory returns `BuildInfoError::WriteOutput`
 - **FR-005 (Documentation accuracy):** Update `docs/cli.md` (line 82: replace `chrono::Utc::now().timestamp()` with `std::time::SystemTime` description) and `CONTRIBUTING.md` (line 10: remove `chrono` from `src/build_info/mod.rs` summary; line 27: note Rust `>= 1.95` requirement from `gix 0.91.0`).
+- **FR-006 (Windows strict Clippy compatibility in `src/agents/mod.rs`):** Refactor `is_status_interrupted` (`src/agents/mod.rs:1149-1161`) so `cargo clippy --locked --all-targets -- -D warnings` passes on `windows-latest` (Rust `1.100.0`) without `clippy::needless_bool` and without adding any `#[allow(...)]` lint suppression (preserving `CONSTRAINTS.md`). Preserve exact exit-code (`130 | 143`) and Unix signal (`2 | 15`) interruption semantics, and add unit tests covering `is_status_interrupted`.
 
 ## API and interface contracts
 
@@ -146,7 +148,7 @@ No `unwrap()`, no lossy `as i64` casts, and explicit `.map_err(...)` mapping bec
 
 - **Always:** Inherit `CONSTRAINTS.md`; preserve CLI output/schema/localization; keep diffs minimal and strictly scoped to the assigned task files; run full verification commands before submitting.
 - **Ask first:** Modifying `.github/workflows/rust.yml`, adding new dependencies, suppressing any lint or audit advisory, changing `teemiao build-info` exit-code semantics, or expanding scope beyond `QQ-39`.
-- **Never:** Weaken `CONSTRAINTS.md`, commit secrets, edit `Cargo.lock` by hand, remove/ignore existing tests, or modify unrelated modules (`src/agents/`, `locales/`, `config-template`).
+- **Never:** Weaken `CONSTRAINTS.md`, commit secrets, edit `Cargo.lock` by hand, remove/ignore existing tests, or modify unrelated modules (`src/agents/` outside the targeted `is_status_interrupted` fix in `FR-006`, `locales/`, `config-template`).
 
 ## Success criteria
 
@@ -156,14 +158,15 @@ No `unwrap()`, no lossy `as i64` casts, and explicit `.map_err(...)` mapping bec
 - [ ] `Cargo.lock` contains no `heapless 0.8.0`, no `chrono`, no `pin-project-lite 0.2.17`, no yanked `serde* 1.0.229`, and no vulnerable `serde_json 1.0.154`.
 - [ ] Regression tests for `unix_timestamp_secs` and `build-info` pass.
 - [ ] `docs/cli.md` and `CONTRIBUTING.md` accurately reflect `std::time::SystemTime` and Rust `>= 1.95` (`gix 0.91.0`).
+- [ ] `is_status_interrupted` in `src/agents/mod.rs` passes strict Clippy on both Unix and Windows with zero `#[allow(...)]` suppressions and has unit test coverage (`FR-006`).
 - [ ] `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked`, `cargo test --locked`, `cargo audit --deny warnings`, and `git diff --check` all pass with zero warnings/vulnerabilities.
-- [ ] All 4 GitHub Actions checks on PR #30 pass after integration.
+- [ ] All 4 GitHub Actions checks on PR #30 (`build (ubuntu-latest)`, `build (macos-latest)`, `build (windows-latest)`, `audit`) finish and pass **before** moving `QQ-39` to `in_review` and reporting ready to Qian Qiao.
 
 ## Out of scope (deferred)
 
 - Bumping `teemiao` package version beyond `0.2.4` — PR #30 is a dependency/CI fix on the existing patch release.
 - Changing `teemiao build-info` to exit non-zero on runtime errors — documented existing behavior; requires separate breaking-change decision.
-- Modifying `teemiao agents` or `teemiao config-template` — unrelated to PR #30 failures.
+- Modifying `teemiao agents` (except the targeted `is_status_interrupted` Windows Clippy fix authorized by `FR-006`) or `teemiao config-template` — unrelated to PR #30 failures.
 - Editing `.github/workflows/rust.yml` or `CONSTRAINTS.md` — CI and quality gates remain untouched.
 
 ## Open questions
