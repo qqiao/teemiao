@@ -19,6 +19,7 @@ use log::{debug, info, trace};
 use rust_i18n::t;
 use serde::Serialize;
 use std::path::{PathBuf, absolute};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Errors that can occur while generating build information.
@@ -47,6 +48,10 @@ pub enum BuildInfoError {
     /// An error occurred while serializing the build info.
     #[error("Failed to serialize build info: {0}")]
     Serialize(#[from] serde_json::Error),
+
+    /// The system time cannot be represented as an i64 Unix timestamp.
+    #[error("System time out of range for Unix timestamp")]
+    SystemTimeOutOfRange,
 }
 
 /// Generates structured build metadata in JSON format.
@@ -99,6 +104,7 @@ impl BuildInfoCommand {
     /// - The HEAD reference cannot be retrieved
     /// - The output file cannot be created or written to
     /// - JSON serialization fails
+    /// - The system time is outside the Unix timestamp range
     pub fn run(&self) -> Result<(), BuildInfoError> {
         info!("{}", t!("log.generating_build_info"));
 
@@ -142,7 +148,7 @@ impl BuildInfoCommand {
 
         let build_info = BuildInfo {
             revision,
-            build_time: chrono::Utc::now().timestamp(),
+            build_time: unix_timestamp_secs(SystemTime::now())?,
         };
         trace!(
             "{}",
@@ -156,5 +162,54 @@ impl BuildInfoCommand {
         info!("{}", t!("log.build_info_written", path = out.display()));
 
         Ok(())
+    }
+}
+
+/// Convert to whole Unix seconds, rounding pre-epoch fractions toward negative infinity.
+fn unix_timestamp_secs(now: SystemTime) -> Result<i64, BuildInfoError> {
+    // Every u64 duration fits in i128, including the extra second for flooring.
+    // Widen before negating so that i64::MIN remains a valid timestamp.
+    let seconds = match now.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i128::from(duration.as_secs()),
+        Err(error) => {
+            let duration = error.duration();
+            -i128::from(duration.as_secs()) - i128::from(duration.subsec_nanos() > 0)
+        }
+    };
+    i64::try_from(seconds).map_err(|_| BuildInfoError::SystemTimeOutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn unix_timestamp_at_epoch_is_zero() {
+        assert_eq!(unix_timestamp_secs(UNIX_EPOCH).unwrap(), 0);
+    }
+
+    #[test]
+    fn unix_timestamp_after_epoch_discards_fractional_seconds() {
+        let now = UNIX_EPOCH + Duration::new(42, 999_999_999);
+        assert_eq!(unix_timestamp_secs(now).unwrap(), 42);
+    }
+
+    #[test]
+    fn unix_timestamp_before_epoch_preserves_exact_seconds() {
+        let now = UNIX_EPOCH - Duration::from_secs(42);
+        assert_eq!(unix_timestamp_secs(now).unwrap(), -42);
+    }
+
+    #[test]
+    fn unix_timestamp_before_epoch_floors_fractional_seconds() {
+        assert_eq!(
+            unix_timestamp_secs(UNIX_EPOCH - Duration::from_nanos(1)).unwrap(),
+            -1
+        );
+        assert_eq!(
+            unix_timestamp_secs(UNIX_EPOCH - Duration::new(42, 1)).unwrap(),
+            -43
+        );
     }
 }
