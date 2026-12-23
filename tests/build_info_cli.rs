@@ -1,5 +1,20 @@
+// Copyright 2024 Qian Qiao
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 //! Build metadata and error contracts exercised in isolated subprocesses.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -8,7 +23,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_REPO: AtomicUsize = AtomicUsize::new(0);
 
-struct Sandbox(PathBuf);
+struct Sandbox {
+    root: PathBuf,
+    repo: PathBuf,
+}
+
+fn is_git_environment_name(name: &OsStr) -> bool {
+    name.to_string_lossy()
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"GIT_"))
+}
 
 impl Sandbox {
     fn new() -> Self {
@@ -25,21 +50,23 @@ impl Sandbox {
             }
         };
         fs::write(root.join("gitconfig"), "").unwrap();
-        Self(root)
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        Self { root, repo }
     }
 
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         // Ignore inherited repository/config overrides without changing process state.
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("GIT_") {
+            if is_git_environment_name(&name) {
                 command.env_remove(name);
             }
         }
         command
-            .current_dir(&self.0)
+            .current_dir(&self.repo)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.0.join("gitconfig"))
+            .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
             .env("GIT_AUTHOR_NAME", "Build Info Test")
             .env("GIT_AUTHOR_EMAIL", "build-info@example.invalid")
             .env("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z")
@@ -63,7 +90,7 @@ impl Sandbox {
 
     fn commit(&self) {
         self.init();
-        fs::write(self.0.join("fixture.txt"), "build info fixture\n").unwrap();
+        fs::write(self.repo.join("fixture.txt"), "build info fixture\n").unwrap();
         self.git(&["add", "fixture.txt"]);
         self.git(&[
             "-c",
@@ -92,13 +119,13 @@ impl Sandbox {
             prefixes.iter().any(|prefix| stderr.contains(prefix)),
             "{stderr}"
         );
-        assert!(!self.0.join("build_info.json").exists());
+        assert!(!self.repo.join("build_info.json").exists());
     }
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -116,9 +143,10 @@ fn committed_head_writes_exact_build_info_schema() {
         .unwrap()
         .as_secs();
     assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(sandbox.0.join("build_info.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(sandbox.repo.join("build_info.json")).unwrap()).unwrap();
     let object = json.as_object().unwrap();
     assert_eq!(object.len(), 2);
     assert_eq!(
@@ -149,5 +177,27 @@ fn missing_output_parent_reports_write_error() {
         &["missing/build_info.json"],
         &["Failed to write to output file"],
     );
-    assert!(!sandbox.0.join("missing").exists());
+    assert!(!sandbox.repo.join("missing").exists());
+}
+
+#[test]
+fn sandbox_cleanup_does_not_panic_when_removal_fails() {
+    let sandbox = Sandbox::new();
+    fs::remove_dir_all(&sandbox.root).unwrap();
+    assert!(std::panic::catch_unwind(|| drop(sandbox)).is_ok());
+}
+
+#[test]
+fn git_environment_names_are_matched_case_insensitively() {
+    for name in [
+        "GIT_DIR",
+        "git_dir",
+        "Git_Config_Global",
+        "git_CONFIG_COUNT",
+    ] {
+        assert!(is_git_environment_name(OsStr::new(name)), "{name}");
+    }
+    for name in ["", "GIT", "GITHUB_TOKEN", "PATH", "🦀GIT_DIR"] {
+        assert!(!is_git_environment_name(OsStr::new(name)), "{name}");
+    }
 }
