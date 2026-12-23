@@ -27,15 +27,15 @@ use thiserror::Error;
 pub enum BuildInfoError {
     /// An error occurred while opening the repository.
     #[error("Failed to open repository: {0}")]
-    OpenRepository(gix::Error),
+    OpenRepository(#[source] gix::Error),
 
     /// An error occurred while finding the reference.
     #[error("Failed to find reference: {0}")]
-    FindReference(gix::Error),
+    FindReference(#[source] gix::Error),
 
     /// An error occurred while shortening the revision.
     #[error("Failed to get short revision: {0}")]
-    ShortenRevision(gix::Error),
+    ShortenRevision(#[source] gix::Error),
 
     /// The HEAD reference does not point to a valid commit ID.
     #[error("Head ID not found")]
@@ -183,6 +183,28 @@ fn unix_timestamp_secs(now: SystemTime) -> Result<i64, BuildInfoError> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn repository_errors_preserve_sources_and_display_prefixes() {
+        let cause = || gix::Error::from_error(std::io::Error::other("repository fixture"));
+        for (error, prefix) in [
+            (
+                BuildInfoError::OpenRepository(cause()),
+                "Failed to open repository: ",
+            ),
+            (
+                BuildInfoError::FindReference(cause()),
+                "Failed to find reference: ",
+            ),
+            (
+                BuildInfoError::ShortenRevision(cause()),
+                "Failed to get short revision: ",
+            ),
+        ] {
+            assert!(std::error::Error::source(&error).is_some(), "{error}");
+            assert_eq!(error.to_string(), format!("{prefix}repository fixture"));
+        }
+    }
 
     #[test]
     fn unix_timestamp_at_epoch_is_zero() {
